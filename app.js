@@ -12,6 +12,8 @@ const INFO = {
   reversion: ['Reversión', 'Tres velas iguales: va en contra'],
   rsiext: ['RSI extremos', 'Entra cuando el mercado subió o bajó demasiado'],
 };
+const NB = { boom500: 'Boom 500', boom1000: 'Boom 1000', crash500: 'Crash 500', crash1000: 'Crash 1000' };
+for (const id in NB) INFO[id] = [NB[id], id[0] === 'b' ? 'Compra (Up) cuando viene bajando mucho y espera el salto hacia arriba' : 'Vende (Down) cuando viene subiendo mucho y espera el salto hacia abajo'];
 const EST = { si: 'Ahora funciona', no: 'Ahora no funciona', pocos: 'Faltan entradas' };
 const FUT = { si: 'Por ahora sí alcanza', no: 'Parece que no alcanza', nose: 'Todavía no se sabe', pocos: 'Faltan entradas' };
 
@@ -21,15 +23,16 @@ let cfg = { v: '75', dur: 60, bet: 0.35, betb: 10, ops: [] };
 let pay = 0.88; // se reemplaza con el pago real que informa Deriv
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
 if (!cfg.btc) { cfg.btc = 1; cfg.v = 'BTC'; }
-let com = 0.31; // comisión de BTC/USD por operación de $10; se reemplaza con la real
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} };
-const btc = () => cfg.v === 'BTC';
+const bc = () => cfg.v === 'BC'; // Boom y Crash
+const btc = () => cfg.v === 'BTC' || bc(); // mercados con Multiplicadores
+const BCS = Object.values(E.BC), coms = { cryBTCUSD: 0.31, BOOM500: 0.12, BOOM1000: 0.15, CRASH500: 0.15, CRASH1000: 0.12 };
 const bet = () => btc() ? cfg.betb : cfg.bet; // cada mercado recuerda su monto
 const secs = () => !btc() && cfg.dur < 60; // operaciones por segundos: usan los mercados (1s)
 const META = () => (btc() ? 40000 : secs() ? 14400 : 10000); // 4 semanas de BTC, 4 horas de precios o una semana de velas
-const symbol = () => btc() ? 'cryBTCUSD' : (secs() ? `1HZ${cfg.v}V` : `R_${cfg.v}`);
-const market = () => btc() ? 'BTC/USD' : `Volatility ${cfg.v}${secs() ? ' (1s)' : ''} Index`;
-const file = o => btc() ? `btc_${o.s.id}.xml` : (secs() ? o.s.file.replace('bot_', 'bot_seg_') : o.s.file);
+const symbol = () => bc() ? 'BOOM500' : btc() ? 'cryBTCUSD' : (secs() ? `1HZ${cfg.v}V` : `R_${cfg.v}`);
+const market = () => bc() ? 'Boom y Crash' : btc() ? 'BTC/USD' : `Volatility ${cfg.v}${secs() ? ' (1s)' : ''} Index`;
+const file = o => bc() ? `${o.s.id}.xml` : btc() ? `btc_${o.s.id}.xml` : (secs() ? o.s.file.replace('bot_', 'bot_seg_') : o.s.file);
 
 function seg(id, key, opts, after) {
   const box = $(id);
@@ -40,7 +43,7 @@ function seg(id, key, opts, after) {
     box.append(b);
   }
 }
-seg('mk', 'v', [['BTC', 'BTC/USD'], ...['10', '25', '50', '75', '100'].map(x => [x, 'Vol. ' + x])], () => { modo(); connect(); });
+seg('mk', 'v', [['BTC', 'BTC/USD'], ['BC', 'Boom y Crash'], ...['10', '25', '50', '75', '100'].map(x => [x, 'Vol. ' + x])], () => { modo(); connect(); });
 seg('du', 'dur', [[1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'], [60, '1 min']], () => connect());
 $('set').addEventListener('input', () => {
   const b = +$('bet').value, mal = !(b >= (btc() ? 1 : 0.35) && b <= 2000);
@@ -53,13 +56,14 @@ function modo() { $('fdu').hidden = btc(); $('bet').value = bet(); $('bet').min 
 $('set').addEventListener('submit', e => e.preventDefault());
 
 // ---- Conexión pública de Deriv (sin cuenta ni contraseña) ----
-let first = 0, pages = 0;
+let first = 0, pages = 0, ex = {}; // ex: velas de los otros mercados de Boom y Crash
 let ws = null, candles = new Map(), offset = 0, tries = 0, ping = null, retry = null;
 const status = (t, ok) => { $('st').textContent = t; $('st').dataset.ok = ok ? '1' : '0'; };
 function connect() {
   clearTimeout(retry); clearInterval(ping);
   if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} }
   candles = new Map(); first = Infinity; pages = 0; const sym = symbol(); let live = false;
+  ex = bc() ? Object.fromEntries(BCS.slice(1).map(y => [y, { m: new Map(), t0: Infinity, n: 0, ok: false }])) : {};
   status('Conectando…', false); idle('Leyendo el mercado…', 'Pidiendo las velas a Deriv. Tarda unos segundos.');
   const s = ws = new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
   s.onopen = () => {
@@ -72,18 +76,34 @@ function connect() {
   // Deriv entrega la historia por partes: pide hacia atrás hasta completar la meta
   const atras = t0 => {
     const more = t0 < first && candles.size < META() && ++pages < 40; first = Math.min(first, t0);
-    if (more && btc()) $('why').textContent = `Leyendo 4 semanas de velas: ${Math.round(candles.size / META() * 100)}%.`;
+    if (more) avance();
     if (more) s.send(JSON.stringify({ ticks_history: sym, count: Math.min(5000, META() - candles.size + 1), end: String(t0 - 1), ...(secs() ? { style: 'ticks' } : { style: 'candles', granularity: 60 }) }));
-    else { live = true; tries = 0; status('En vivo', true); paint(); }
+    else listo();
+  };
+  const avance = () => { if (btc()) $('why').textContent = `Leyendo 4 semanas de velas: ${Math.min(99, Math.round((candles.size + Object.values(ex).reduce((a, x) => a + x.m.size, 0)) / META() / (bc() ? 4 : 1) * 100))}%.`; };
+  // Boom y Crash son cuatro mercados: después del primero se piden los otros tres, uno por uno
+  const pide = (y, end) => s.send(JSON.stringify({ ticks_history: y, count: 5000, end, granularity: 60, style: 'candles', ...(end === 'latest' ? { subscribe: 1, adjust_start_time: 1 } : {}) }));
+  const listo = () => {
+    const y = Object.keys(ex).find(k => !ex[k].ok); if (y) { avance(); return pide(y, 'latest'); }
+    live = true; tries = 0; status('En vivo', true); paint();
+  };
+  const vela = o => ({ open: +o.open, close: +o.close, high: +o.high, low: +o.low });
+  const otro = (y, d) => {
+    const x = ex[y];
+    if (d.ohlc) { x.m.set(+d.ohlc.open_time, { epoch: +d.ohlc.open_time, ...vela(d.ohlc) }); return; }
+    if (d.candles) d.candles.forEach(c => x.m.set(+c.epoch, { epoch: +c.epoch, ...vela(c) }));
+    const t = d.candles && d.candles.length ? +d.candles[0].epoch : x.t0, mas = !d.error && t < x.t0 && x.m.size < META() && ++x.n < 40; x.t0 = Math.min(x.t0, t);
+    if (mas) { avance(); pide(y, String(t - 1)); } else if (!x.ok) { x.ok = true; listo(); }
   };
   s.onmessage = ev => {
     let d; try { d = JSON.parse(ev.data); } catch (e) { return; }
+    const sy = d.ohlc ? d.ohlc.symbol : d.echo_req && d.echo_req.ticks_history; if (ex[sy]) return otro(sy, d);
     if (d.error && d.msg_type === 'proposal') return; // sin cotización se usa el último pago conocido
-    if (d.error && live === false && candles.size > 100) { live = true; tries = 0; status('En vivo', true); paint(); return; } // sin más historia: sigue con la que hay
+    if (d.error && live === false && candles.size > 100) { listo(); return; } // sin más historia: sigue con la que hay
     if (d.error) { status('Error de Deriv', false); idle('Deriv no entregó los datos', d.error.message || 'Prueba con otro mercado.'); return; }
     const put = (t, o) => candles.set(+t, { epoch: +t, open: +o.open, close: +o.close, high: +o.high, low: +o.low });
     if (d.msg_type === 'time') offset = d.time - Date.now() / 1000;
-    if (d.msg_type === 'proposal') { const q = d.proposal; if (d.echo_req && d.echo_req.underlying_symbol !== sym) return; if (btc()) { if (+q.commission > 0) com = +q.commission; } else pay = (+q.payout - +q.ask_price) / +q.ask_price; paint(); }
+    if (d.msg_type === 'proposal') { const q = d.proposal; const de = d.echo_req && d.echo_req.underlying_symbol || sym; if (de !== sym && !ex[de]) return; if (btc()) { if (+q.commission > 0) coms[de] = +q.commission; } else pay = (+q.payout - +q.ask_price) / +q.ask_price; paint(); }
     if (d.msg_type === 'history') {
       const { times, prices } = d.history;
       times.forEach((t, i) => candles.set(+t, { epoch: +t, close: +prices[i] }));
@@ -102,7 +122,7 @@ function connect() {
 // Pregunta a Deriv cuánto paga ahora por acertar (solo consulta, no compra nada)
 function quote() {
   if (!ws || ws.readyState !== 1) return;
-  if (btc()) return ws.send(JSON.stringify({ proposal: 1, amount: 10, basis: 'stake', contract_type: 'MULTUP', currency: 'USD', multiplier: 100, underlying_symbol: symbol() }));
+  if (btc()) { for (const y of bc() ? BCS : [symbol()]) ws.send(JSON.stringify({ proposal: 1, amount: 10, basis: 'stake', contract_type: 'MULTUP', currency: 'USD', multiplier: 100, underlying_symbol: y })); return; }
   ws.send(JSON.stringify({ proposal: 1, amount: Math.max(0.35, cfg.bet), basis: 'stake', contract_type: 'CALL', currency: 'USD', duration: secs() ? cfg.dur : 1, duration_unit: secs() ? 't' : 'm', underlying_symbol: symbol() }));
 }
 function idle(t, w) { $('ans').dataset.s = 'off'; $('ttl').textContent = t; $('why').textContent = w; $('act').hidden = true; document.title = 'Catalogador Deriv'; }
@@ -131,14 +151,14 @@ function curva(e, be) {
 function paint() {
   const list = sorted(); if (list.length < 100 || $('st').dataset.ok !== '1') return;
   const now = nowSec(); minute = Math.floor(now / 60);
-  const a = btc() ? E.analyzeBTC(list, now, com) : secs() ? E.analyzeTicks(list, cfg.dur, 1e9, pay) : E.analyze(list, now, 1e7, pay);
+  const a = bc() ? E.analyzeBC(Object.fromEntries(BCS.map(y => [y, y === symbol() ? list : [...ex[y].m.values()].sort((a, b) => a.epoch - b.epoch)])), coms) : btc() ? E.analyzeBTC(list, coms.cryBTCUSD) : secs() ? E.analyzeTicks(list, cfg.dur, 1e9, pay) : E.analyze(list, now, 1e7, pay);
   if (btc()) for (const o of a.rows) { const k = cfg.betb / 10; o.up *= k; o.dn *= k; o.profit *= k; }
   else for (const o of a.rows) { o.up = pay * cfg.bet; o.dn = cfg.bet; o.be = a.be; o.profit *= cfg.bet; }
   const R = a.rows.map(o => { const z = o.res.slice(-10), w = z.filter(x => x.win).length; return { o, id: o.s.id, name: INFO[o.s.id][0], z, w, v: z.length < 10 ? 'pocos' : w >= need(o.be) ? 'si' : 'no', f: futuro(o.n, o.w, o.be) }; });
   const RF = { si: 0, nose: 1, pocos: 2, no: 3 };
   answer(R, RF); chart(list);
-  $('mode').textContent = a.mode === 'tendencia' ? 'El mercado tiene tendencia' : a.mode === 'lateral' ? 'El mercado va de lado' : 'El mercado no está definido';
-  $('sub').textContent = btc() ? `Leí ${cuando(list)} de BTC/USD. Cada operación es de ${usd(cfg.betb)} con multiplicador x100, y ya incluye la comisión de ${usd(com * cfg.betb / 10)}.` : `Deriv paga ${pc(pay)} por acierto: un bot necesita ${need(a.be)} de 10 para ganar plata. Leí ${cuando(list)} de ${market().replace(' Index', '')}.`;
+  $('mode').textContent = bc() ? 'Boom 500 ahora' : a.mode === 'tendencia' ? 'El mercado tiene tendencia' : a.mode === 'lateral' ? 'El mercado va de lado' : 'El mercado no está definido';
+  $('sub').textContent = btc() ? `Leí ${cuando(list)} de ${market()}. Cada operación es de ${usd(cfg.betb)} con multiplicador x100, y ya incluye la comisión${bc() ? '' : ` de ${usd(coms.cryBTCUSD * cfg.betb / 10)}`}.` : `Deriv paga ${pc(pay)} por acierto: un bot necesita ${need(a.be)} de 10 para ganar plata. Leí ${cuando(list)} de ${market().replace(' Index', '')}.`;
   $('rows').innerHTML = R.slice().sort((p, q) => q.w - p.w || RF[p.f.v] - RF[q.f.v]).map(r => {
     const o = r.o, n = r.z.length, m = r.w * o.up - (n - r.w) * o.dn, be = o.be;
     const sig = btc() ? (o.abierta ? `Ahora tendría abierta una operación a la ${o.abierta === 'G' ? 'subida (Up)' : 'bajada (Down)'}.` : 'Ahora espera una señal.') : o.sigNow ? `Ahora da señal de ${o.sigNow === 'G' ? 'subida (Rise)' : 'bajada (Fall)'}.` : 'Ahora no da señal.';
@@ -176,11 +196,11 @@ function answer(R, RF) {
 }
 
 // ---- Resultados que ella anota al detener un bot ----
-const tipo = x => (x.m === 'BTC') === btc();
+const clase = m => (m === 'BTC' || m === 'BC' ? m : 'V'), tipo = x => clase(x.m) === clase(cfg.v);
 function log() {
-  const ids = btc() ? Object.keys(E.BTC) : Object.keys(INFO), v = $('ob').value;
+  const ids = bc() ? Object.keys(NB) : btc() ? Object.keys(E.BTC) : Object.keys(INFO).filter(id => !NB[id]), v = $('ob').value;
   if ($('ob').dataset.k !== cfg.v) { $('ob').replaceChildren(...ids.map(id => new Option(INFO[id][0], id))); if (ids.includes(v)) $('ob').value = v; $('ob').dataset.k = cfg.v; }
-  $('om').textContent = btc() ? 'BTC/USD' : 'los Volatility';
+  $('om').textContent = btc() ? market() : 'los Volatility';
   const T = Object.keys(INFO).map(id => { const z = cfg.ops.filter(x => x.b === id && tipo(x)), g = z.reduce((a, x) => a + x.g, 0), n = g + z.reduce((a, x) => a + x.p, 0); return { id, g, n, k: z.length }; }).filter(x => x.n);
   $('log').innerHTML = T.length ? T.map(x => `<div class="lr"><b>${INFO[x.id][0]}</b><span>${x.g} ganadas de ${x.n} (${pc(x.g / x.n)}) en ${x.k} ${x.k === 1 ? 'sesión' : 'sesiones'}</span></div>`).join('') : '<p class="mute">Todavía no has anotado nada.</p>';
   $('ou').disabled = !cfg.ops.some(tipo);
@@ -232,7 +252,7 @@ addEventListener('resize', () => candles.size > 60 && chart(sorted()));
 
 // ---- Ayuda e instalación ----
 for (const b of document.querySelectorAll('[data-help]')) b.onclick = () => {
-  $('hm').textContent = market(); $('hx').textContent = btc() ? 'Revisa que el bot diga' : 'En el bot, elige el mercado';
+  $('hm').textContent = market(); $('hx').textContent = bc() ? 'Cada bot ya trae su mercado de' : btc() ? 'Revisa que el bot diga' : 'En el bot, elige el mercado';
   $('hq').textContent = btc() ? `cuánto apostar en cada operación (${usd(cfg.betb)}), la meta y el máximo a perder de la sesión (por ejemplo, ${usd(cfg.betb * 1.5)} y ${usd(cfg.betb * 1.5)})` : (secs() ? `los segundos por operación (${cfg.dur}), ` : '') + 'inversión, meta y stop loss';
   $('help').showModal();
 };

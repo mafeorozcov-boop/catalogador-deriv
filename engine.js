@@ -159,32 +159,37 @@
   // ---- BTC/USD con Multiplicadores: $10 x100, cada operación cierra en su tope ----
   // iv: minutos de la vela que lee el bot; tp y sl: lo que gana o pierde, ya con la comisión adentro.
   const BTC = { tendencia: { iv: 5, tp: 6, sl: 3 }, rebote: { iv: 1, tp: 3, sl: 3 }, rsiext: { iv: 1, tp: 3, sl: 3 }, lector: { iv: 1, tp: 4, sl: 4 }, impulso: { iv: 5, tp: 6, sl: 3 } };
-  function analyzeBTC(c1, nowEpoch, com) {
-    const last = Math.floor(nowEpoch / MIN) * MIN, size = 1000, agg = {};
-    const join = m => agg[m] = agg[m] || c1.reduce((o, c, i) => { const k = Math.floor(c.epoch / 60 / m), u = o[o.length - 1]; if (u && u.k === k) u.close = c.close; else o.push({ k, i, epoch: c.epoch, open: c.open, close: c.close }); return o; }, []);
-    let mode = null;
-    const rows = Object.keys(BTC).map(id => {
-      const s = STRATEGIES.find(z => z.id === id), { iv, tp, sl } = BTC[id], C = join(iv), read = makeReader(C), up = (tp + com) / size, dn = (sl - com) / size;
-      const o = { s, res: [], up: tp, dn: sl, be: sl / (tp + sl), abierta: null, sigNow: null }; let free = 0;
-      for (let t = 30; t < C.length; t++) {
-        if (C[t].i < free) continue;
-        const p = C[t].open, d = s.rule(read(t, p)); if (!d) continue;
-        let fin = false;
-        for (let i = C[t].i; i < c1.length; i++) {
-          const c = c1[i], mal = d === 'G' ? c.low <= p * (1 - dn) : c.high >= p * (1 + dn), bien = d === 'G' ? c.high >= p * (1 + up) : c.low <= p * (1 - up);
-          if (!mal && !bien) continue;
-          o.res.push({ at: C[t].epoch, dir: d, win: !mal }); free = i + 1; fin = true; break; // si tocó los dos topes en el mismo minuto, cuenta como perdida
-        }
-        if (!fin) { o.abierta = d; break; }
+  // Un bot sobre una serie de velas de 1 minuto. Si tocó los dos topes en el mismo minuto, cuenta como perdida.
+  function sim(c1, C, s, { tp, sl }, com) {
+    const size = 1000, read = makeReader(C), up = (tp + com) / size, dn = (sl - com) / size;
+    const o = { s, res: [], up: tp, dn: sl, be: sl / (tp + sl), abierta: null, sigNow: null }; let free = 0;
+    for (let t = 30; t < C.length; t++) {
+      if (C[t].i < free) continue;
+      const p = C[t].open, d = s.rule(read(t, p)); if (!d) continue;
+      let fin = false;
+      for (let i = C[t].i; i < c1.length; i++) {
+        const c = c1[i], mal = d === 'G' ? c.low <= p * (1 - dn) : c.high >= p * (1 + dn), bien = d === 'G' ? c.high >= p * (1 + up) : c.low <= p * (1 - up);
+        if (!mal && !bien) continue;
+        o.res.push({ at: C[t].epoch, dir: d, win: !mal }); free = i + 1; fin = true; break;
       }
-      o.n = o.res.length; o.w = o.res.filter(z => z.win).length; o.pct = o.n ? o.w / o.n : NaN; o.profit = o.w * tp - (o.n - o.w) * sl;
-      return o;
-    });
-    const C = join(1), x = C.length > 31 && makeReader(C)(C.length - 1, C[C.length - 1].open);
-    if (x) mode = x.fuerza >= 0.15 ? 'tendencia' : x.fuerza <= 0.10 ? 'lateral' : 'indefinido';
-    return { rows, mode };
+      if (!fin) { o.abierta = d; break; }
+    }
+    o.n = o.res.length; o.w = o.res.filter(z => z.win).length; o.pct = o.n ? o.w / o.n : NaN; o.profit = o.w * tp - (o.n - o.w) * sl;
+    return o;
+  }
+  const join = (c1, m) => c1.reduce((o, c, i) => { const k = Math.floor(c.epoch / 60 / m), u = o[o.length - 1]; if (u && u.k === k) u.close = c.close; else o.push({ k, i, epoch: c.epoch, open: c.open, close: c.close }); return o; }, []);
+  function analyzeBTC(c1, com) {
+    const agg = { 1: join(c1, 1), 5: join(c1, 5) }, C = agg[1];
+    const rows = Object.keys(BTC).map(id => sim(c1, agg[BTC[id].iv], STRATEGIES.find(z => z.id === id), BTC[id], com));
+    const x = C.length > 31 && makeReader(C)(C.length - 1, C[C.length - 1].open);
+    return { rows, mode: !x ? null : x.fuerza >= 0.15 ? 'tendencia' : x.fuerza <= 0.10 ? 'lateral' : 'indefinido' };
+  }
+  // ---- Boom y Crash: un bot por mercado, siempre a favor del salto ----
+  const BC = { boom500: 'BOOM500', boom1000: 'BOOM1000', crash500: 'CRASH500', crash1000: 'CRASH1000' };
+  function analyzeBC(velas, coms) {
+    return { mode: null, rows: Object.entries(BC).map(([id, sy]) => sim(velas[sy], join(velas[sy], 1), { id, rule: x => (sy[0] === 'B' ? (x.rsi < 30 ? 'G' : null) : (x.rsi > 70 ? 'R' : null)) }, { tp: 6, sl: 3 }, coms[sy])) };
   }
 
-  const api = { analyzeBTC, BTC, analyzeTicks, STRATEGIES, color, emaPrefix, rsiPrefix, makeReader, analyze, probAbove, MIN };
+  const api = { analyzeBTC, BTC, analyzeBC, BC, analyzeTicks, STRATEGIES, color, emaPrefix, rsiPrefix, makeReader, analyze, probAbove, MIN };
   if (typeof module !== 'undefined') module.exports = api; else root.Engine = api;
 })(this);
