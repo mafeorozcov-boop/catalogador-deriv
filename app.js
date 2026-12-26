@@ -10,6 +10,7 @@ const INFO = {
   lector: ['Lector de mercado', 'Cambia solo entre tendencia y rebote'],
   impulso: ['Impulso', 'Tres velas iguales: sigue esa dirección'],
   reversion: ['Reversión', 'Tres velas iguales: va en contra'],
+  sma10: ['Bot comprado (SMA 10)', 'Va en contra del último movimiento, según el promedio de 10 precios. Esta versión no tiene martingala y sí tiene stop loss'],
   rsiext: ['RSI extremos', 'Entra cuando el mercado subió o bajó demasiado'],
 };
 const NB = { boom500: 'Boom 500', boom1000: 'Boom 1000', crash500: 'Crash 500', crash1000: 'Crash 1000' };
@@ -22,17 +23,20 @@ const KEY = 'catalogador-deriv-v1';
 let cfg = { v: '75', dur: 60, bet: 0.35, betb: 10, ops: [] };
 let pay = 0.88; // se reemplaza con el pago real que informa Deriv
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
+if (!cfg.tk) { cfg.tk = 1; cfg.dur = '2t'; }
 if (!cfg.btc) { cfg.btc = 1; cfg.v = 'BTC'; }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} };
 const bc = () => cfg.v === 'BC'; // Boom y Crash
 const btc = () => cfg.v === 'BTC' || bc(); // mercados con Multiplicadores
 const BCS = Object.values(E.BC), coms = { cryBTCUSD: 0.31, BOOM500: 0.12, BOOM1000: 0.15, CRASH500: 0.15, CRASH1000: 0.12 };
 const bet = () => btc() ? cfg.betb : cfg.bet; // cada mercado recuerda su monto
-const secs = () => !btc() && cfg.dur < 60; // operaciones por segundos: usan los mercados (1s)
-const META = () => (btc() ? 40000 : secs() ? 14400 : 10000); // 4 semanas de BTC, 4 horas de precios o una semana de velas
-const symbol = () => bc() ? 'BOOM500' : btc() ? 'cryBTCUSD' : (secs() ? `1HZ${cfg.v}V` : `R_${cfg.v}`);
-const market = () => bc() ? 'Boom y Crash' : btc() ? 'BTC/USD' : `Volatility ${cfg.v}${secs() ? ' (1s)' : ''} Index`;
-const file = o => bc() ? `${o.s.id}.xml` : btc() ? `btc_${o.s.id}.xml` : (secs() ? o.s.file.replace('bot_', 'bot_seg_') : o.s.file);
+const tk = () => !btc() && cfg.dur === '2t'; // 2 ticks en los Volatility normales
+const dura = () => (tk() ? 2 : cfg.dur);
+const secs = () => !btc() && (tk() || cfg.dur < 60); // operaciones por segundos: usan los mercados (1s)
+const META = () => (btc() ? 40000 : tk() ? 43000 : secs() ? 14400 : 10000); // 4 semanas de BTC, 4 horas de precios o una semana de velas
+const symbol = () => bc() ? 'BOOM500' : btc() ? 'cryBTCUSD' : (secs() && !tk() ? `1HZ${cfg.v}V` : `R_${cfg.v}`);
+const market = () => bc() ? 'Boom y Crash' : btc() ? 'BTC/USD' : `Volatility ${cfg.v}${secs() && !tk() ? ' (1s)' : ''} Index`;
+const file = o => bc() ? `${o.s.id}.xml` : btc() ? `btc_${o.s.id}.xml` : (secs() && o.s.id !== 'sma10' ? o.s.file.replace('bot_', 'bot_seg_') : o.s.file);
 
 function seg(id, key, opts, after) {
   const box = $(id);
@@ -44,7 +48,7 @@ function seg(id, key, opts, after) {
   }
 }
 seg('mk', 'v', [['BTC', 'BTC/USD'], ['BC', 'Boom y Crash'], ...['10', '25', '50', '75', '100'].map(x => [x, 'Vol. ' + x])], () => { modo(); connect(); });
-seg('du', 'dur', [[1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'], [60, '1 min']], () => connect());
+seg('du', 'dur', [['2t', '2 ticks'], [1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'], [60, '1 min']], () => connect());
 $('set').addEventListener('input', () => {
   const b = +$('bet').value, mal = !(b >= (btc() ? 1 : 0.35) && b <= 2000);
   $('betm').textContent = mal ? `Escribe un monto entre $${btc() ? '1' : '0,35'} y $2.000.` : ''; if (mal) return;
@@ -125,7 +129,7 @@ function connect() {
 function quote() {
   if (!ws || ws.readyState !== 1) return;
   if (btc()) { for (const y of bc() ? BCS : [symbol()]) ws.send(JSON.stringify({ proposal: 1, amount: 10, basis: 'stake', contract_type: 'MULTUP', currency: 'USD', multiplier: 100, underlying_symbol: y })); return; }
-  ws.send(JSON.stringify({ proposal: 1, amount: Math.max(0.35, cfg.bet), basis: 'stake', contract_type: 'CALL', currency: 'USD', duration: secs() ? cfg.dur : 1, duration_unit: secs() ? 't' : 'm', underlying_symbol: symbol() }));
+  ws.send(JSON.stringify({ proposal: 1, amount: Math.max(0.35, cfg.bet), basis: 'stake', contract_type: 'CALL', currency: 'USD', duration: secs() ? dura() : 1, duration_unit: secs() ? 't' : 'm', underlying_symbol: symbol() }));
 }
 function idle(t, w) { $('ans').dataset.s = 'off'; $('ttl').textContent = t; $('why').textContent = w; $('act').hidden = true; document.title = 'Catalogador Deriv'; }
 
@@ -153,7 +157,7 @@ function curva(e, be) {
 function paint() {
   const list = sorted(); if (list.length < 100 || $('st').dataset.ok !== '1') return;
   const now = nowSec(); minute = Math.floor(now / 60);
-  const a = bc() ? E.analyzeBC(Object.fromEntries(BCS.map(y => [y, y === symbol() ? list : [...ex[y].m.values()].sort((a, b) => a.epoch - b.epoch)])), coms) : btc() ? E.analyzeBTC(list, coms.cryBTCUSD) : secs() ? E.analyzeTicks(list, cfg.dur, 1e9, pay) : E.analyze(list, now, 1e7, pay);
+  const a = bc() ? E.analyzeBC(Object.fromEntries(BCS.map(y => [y, y === symbol() ? list : [...ex[y].m.values()].sort((a, b) => a.epoch - b.epoch)])), coms) : btc() ? E.analyzeBTC(list, coms.cryBTCUSD) : secs() ? E.analyzeTicks(list, dura(), 1e9, pay, tk()) : E.analyze(list, now, 1e7, pay);
   if (btc()) for (const o of a.rows) { const k = cfg.betb / 10; o.up *= k; o.dn *= k; o.profit *= k; }
   else for (const o of a.rows) { o.up = pay * cfg.bet; o.dn = cfg.bet; o.be = a.be; o.profit *= cfg.bet; }
   const R = a.rows.map(o => { const z = o.res.slice(-10), w = z.filter(x => x.win).length; return { o, id: o.s.id, name: INFO[o.s.id][0], z, w, v: z.length < 10 ? 'pocos' : w >= need(o.be) ? 'si' : 'no', f: futuro(o.n, o.w, o.be) }; });
@@ -241,8 +245,8 @@ setInterval(() => {
   if (candles.size < 60) { $('cd').textContent = ''; return; }
   if ($('st').dataset.ok !== '1') return;
   if (secs()) {
-    const l = sorted(); chart(l); $('cd').textContent = 'Últimos 2 minutos · ' + l[l.length - 1].close;
-    if (candles.size > 40000) l.slice(0, 10000).forEach(c => candles.delete(c.epoch));
+    const l = sorted(); chart(l); $('cd').textContent = (tk() ? 'Últimos 4 minutos · ' : 'Últimos 2 minutos · ') + l[l.length - 1].close;
+    if (candles.size > 60000) l.slice(0, 10000).forEach(c => candles.delete(c.epoch));
     if (++beat % 5 === 0) paint(); // la recomendación se revisa cada 5 segundos
     return;
   }
@@ -255,7 +259,7 @@ addEventListener('resize', () => candles.size > 60 && chart(sorted()));
 // ---- Ayuda e instalación ----
 for (const b of document.querySelectorAll('[data-help]')) b.onclick = () => {
   $('hm').textContent = market(); $('hx').textContent = bc() ? 'Cada bot ya trae su mercado de' : btc() ? 'Revisa que el bot diga' : 'En el bot, elige el mercado';
-  $('hq').textContent = btc() ? `cuánto apostar en cada operación (${usd(cfg.betb)}), la meta y el máximo a perder de la sesión (por ejemplo, ${usd(cfg.betb * 1.5)} y ${usd(cfg.betb * 1.5)})` : (secs() ? `los segundos por operación (${cfg.dur}), ` : '') + 'inversión, meta y stop loss';
+  $('hq').textContent = btc() ? `cuánto apostar en cada operación (${usd(cfg.betb)}), la meta y el máximo a perder de la sesión (por ejemplo, ${usd(cfg.betb * 1.5)} y ${usd(cfg.betb * 1.5)})` : (secs() ? (tk() ? 'la duración (2; el Bot comprado ya la trae), ' : `los segundos por operación (${cfg.dur}), `) : '') + 'inversión, meta y stop loss';
   $('help').showModal();
 };
 $('cl').onclick = () => $('help').close();

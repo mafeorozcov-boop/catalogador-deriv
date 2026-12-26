@@ -123,18 +123,21 @@
   // ticks: [{epoch, close}] ordenados. D: segundos que dura la operación.
   // El bot decide con el precio t, entra en el siguiente (t+1) y sale D precios después.
   // Mientras hay una operación abierta no abre otra, igual que en Deriv Bot.
-  function analyzeTicks(ticks, D, windowSec, r) {
+  // Bot SMA 10: va contra el último movimiento según el lado del promedio de 10 precios (sin martingala)
+  const SMA10 = { id: 'sma10', name: 'SMA 10', file: 'bot_sma10_stoploss.xml', for: 'ambos', rule: x => (x.price >= x.sma && x.cols[0] === 'R' ? 'G' : x.price <= x.sma && x.cols[0] === 'G' ? 'R' : null) };
+  function analyzeTicks(ticks, D, windowSec, r, conSma) {
     const n = ticks.length, p = ticks.map(t => t.close), be = 1 / (1 + r);
     const e9 = emaPrefix(p, 9), e21 = emaPrefix(p, 21), rs = rsiPrefix(p, 14);
     const step = k => (p[k] > p[k - 1] ? 'G' : p[k] < p[k - 1] ? 'R' : 'D');
-    const out = STRATEGIES.map(s => ({ s, res: [], free: 0, sigNow: null }));
+    const out = (conSma ? [SMA10, ...STRATEGIES] : STRATEGIES).map(s => ({ s, res: [], free: 0, sigNow: null }));
     const start = Math.max(40, n - windowSec), modes = [];
     for (let t = start; t < n; t++) {
       let m = 0, q = 0;
       for (let k = t - 19; k <= t; k++) m += p[k]; m /= 20;
       for (let k = t - 19; k <= t; k++) q += (p[k] - m) ** 2;
       const sd = Math.sqrt(q / 20), up = m + 2 * sd, lo = m - 2 * sd;
-      const x = { price: p[t], ema9: e9[t], ema21: e21[t], rsi: rsiVal(rs.g[t], rs.l[t]), up, lo,
+      let sma = 0; for (let k = t - 9; k <= t; k++) sma += p[k]; sma /= 10;
+      const x = { sma, price: p[t], ema9: e9[t], ema21: e21[t], rsi: rsiVal(rs.g[t], rs.l[t]), up, lo,
         fuerza: Math.abs(e9[t] - e21[t]) / Math.max(up - lo, 1e-9), cols: [step(t), step(t - 1), step(t - 2)] };
       if (t >= n - 60) modes.push(x.fuerza);
       const exit = t + 1 + D;
