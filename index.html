@@ -108,6 +108,7 @@ dialog .btn{border-color:var(--ink);background:var(--ink);color:var(--bg)}
 .more{grid-template-columns:minmax(0,1fr)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#set label{display:block;font-size:14px;color:var(--mute);margin-bottom:5px}#set input{width:150px;min-height:44px;font-size:18px;font-weight:700;padding:0 12px;border:2px solid var(--ink);border-radius:4px;background:var(--bg);color:var(--ink)}#betm{color:var(--lose);font-size:14px}#betm:empty{display:none}
 .ten{display:flex;gap:5px}.ten i{flex:1;max-width:30px;height:30px;width:auto;border-radius:2px}
 .r[data-v=si] .est{color:var(--win);font-weight:700}.r[data-v=no] .est{color:var(--lose)}
 .cel{display:none}
@@ -137,6 +138,7 @@ dialog .btn{border-color:var(--ink);background:var(--ink);color:var(--bg)}
 <div class="w pick">
   <fieldset><legend>Mercado</legend><div class="seg" id="mk"></div></fieldset>
   <fieldset id="fdu"><legend>Cada operación dura</legend><div class="seg" id="du"></div></fieldset>
+  <form id="set"><label for="bet">Tu apuesta por operación (USD)</label><input id="bet" type="number" max="2000" step="any" inputmode="decimal"><p id="betm" role="alert"></p></form>
 </div>
 
 <main>
@@ -160,7 +162,6 @@ dialog .btn{border-color:var(--ink);background:var(--ink);color:var(--bg)}
   <p class="mute" id="sub"></p>
   <div class="cols"><span>Bot</span><span>De la más vieja a la más nueva</span><span>Ganadas</span><span>Acierto</span><span></span></div>
   <div id="rows"></div>
-  <form class="set" id="set"><label>Apuesta por operación (USD)<input id="bet" type="number" min="0.35" step="0.05" inputmode="decimal"></label></form>
 </section>
 <section class="w list">
   <h2>Probabilidad a futuro</h2>

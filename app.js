@@ -2,6 +2,7 @@
 {
 const E = window.Engine, $ = id => document.getElementById(id);
 const money = x => (x < 0 ? '−' : '+') + '$' + Math.abs(x).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const usd = x => '$' + x.toLocaleString('es-CO', { maximumFractionDigits: 2 });
 const pc = x => Math.round(x * 100) + '%';
 const INFO = {
   tendencia: ['Tendencia', 'Va con el mercado cuando sube o baja claro'],
@@ -16,19 +17,19 @@ const FUT = { si: 'Por ahora sí alcanza', no: 'Parece que no alcanza', nose: 'T
 
 // ---- Ajustes guardados en este navegador ----
 const KEY = 'catalogador-deriv-v1';
-let cfg = { v: '75', dur: 60, bet: 0.35, ops: [] };
+let cfg = { v: '75', dur: 60, bet: 0.35, betb: 10, ops: [] };
 let pay = 0.88; // se reemplaza con el pago real que informa Deriv
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
 if (!cfg.btc) { cfg.btc = 1; cfg.v = 'BTC'; }
 let com = 0.31; // comisión de BTC/USD por operación de $10; se reemplaza con la real
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} };
 const btc = () => cfg.v === 'BTC';
+const bet = () => btc() ? cfg.betb : cfg.bet; // cada mercado recuerda su monto
 const secs = () => !btc() && cfg.dur < 60; // operaciones por segundos: usan los mercados (1s)
 const META = () => (btc() ? 40000 : secs() ? 14400 : 10000); // 4 semanas de BTC, 4 horas de precios o una semana de velas
 const symbol = () => btc() ? 'cryBTCUSD' : (secs() ? `1HZ${cfg.v}V` : `R_${cfg.v}`);
 const market = () => btc() ? 'BTC/USD' : `Volatility ${cfg.v}${secs() ? ' (1s)' : ''} Index`;
 const file = o => btc() ? `btc_${o.s.id}.xml` : (secs() ? o.s.file.replace('bot_', 'bot_seg_') : o.s.file);
-$('bet').value = cfg.bet;
 
 function seg(id, key, opts, after) {
   const box = $(id);
@@ -42,11 +43,13 @@ function seg(id, key, opts, after) {
 seg('mk', 'v', [['BTC', 'BTC/USD'], ...['10', '25', '50', '75', '100'].map(x => [x, 'Vol. ' + x])], () => { modo(); connect(); });
 seg('du', 'dur', [[1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'], [60, '1 min']], () => connect());
 $('set').addEventListener('input', () => {
-  const b = +$('bet').value; if (b > 0) cfg.bet = b; save(); paint();
+  const b = +$('bet').value, mal = !(b >= (btc() ? 1 : 0.35) && b <= 2000);
+  $('betm').textContent = mal ? `Escribe un monto entre $${btc() ? '1' : '0,35'} y $2.000.` : ''; if (mal) return;
+  if (btc()) cfg.betb = b; else cfg.bet = b; save(); paint();
   clearTimeout(quoteT); quoteT = setTimeout(quote, 600);
 });
 let quoteT = null;
-function modo() { $('fdu').hidden = $('set').hidden = btc(); log(); }
+function modo() { $('fdu').hidden = btc(); $('bet').value = bet(); $('bet').min = btc() ? 1 : 0.35; $('betm').textContent = ''; log(); }
 $('set').addEventListener('submit', e => e.preventDefault());
 
 // ---- Conexión pública de Deriv (sin cuenta ni contraseña) ----
@@ -129,12 +132,13 @@ function paint() {
   const list = sorted(); if (list.length < 100 || $('st').dataset.ok !== '1') return;
   const now = nowSec(); minute = Math.floor(now / 60);
   const a = btc() ? E.analyzeBTC(list, now, com) : secs() ? E.analyzeTicks(list, cfg.dur, 1e9, pay) : E.analyze(list, now, 1e7, pay);
-  if (!btc()) for (const o of a.rows) { o.up = pay * cfg.bet; o.dn = cfg.bet; o.be = a.be; o.profit *= cfg.bet; }
+  if (btc()) for (const o of a.rows) { const k = cfg.betb / 10; o.up *= k; o.dn *= k; o.profit *= k; }
+  else for (const o of a.rows) { o.up = pay * cfg.bet; o.dn = cfg.bet; o.be = a.be; o.profit *= cfg.bet; }
   const R = a.rows.map(o => { const z = o.res.slice(-10), w = z.filter(x => x.win).length; return { o, id: o.s.id, name: INFO[o.s.id][0], z, w, v: z.length < 10 ? 'pocos' : w >= need(o.be) ? 'si' : 'no', f: futuro(o.n, o.w, o.be) }; });
   const RF = { si: 0, nose: 1, pocos: 2, no: 3 };
   answer(R, RF); chart(list);
   $('mode').textContent = a.mode === 'tendencia' ? 'El mercado tiene tendencia' : a.mode === 'lateral' ? 'El mercado va de lado' : 'El mercado no está definido';
-  $('sub').textContent = btc() ? `Leí ${cuando(list)} de BTC/USD. Cada operación es de $10 con multiplicador x100, y ya incluye la comisión de $${com.toLocaleString('es-CO')}.` : `Deriv paga ${pc(pay)} por acierto: un bot necesita ${need(a.be)} de 10 para ganar plata. Leí ${cuando(list)} de ${market().replace(' Index', '')}.`;
+  $('sub').textContent = btc() ? `Leí ${cuando(list)} de BTC/USD. Cada operación es de ${usd(cfg.betb)} con multiplicador x100, y ya incluye la comisión de ${usd(com * cfg.betb / 10)}.` : `Deriv paga ${pc(pay)} por acierto: un bot necesita ${need(a.be)} de 10 para ganar plata. Leí ${cuando(list)} de ${market().replace(' Index', '')}.`;
   $('rows').innerHTML = R.slice().sort((p, q) => q.w - p.w || RF[p.f.v] - RF[q.f.v]).map(r => {
     const o = r.o, n = r.z.length, m = r.w * o.up - (n - r.w) * o.dn, be = o.be;
     const sig = btc() ? (o.abierta ? `Ahora tendría abierta una operación a la ${o.abierta === 'G' ? 'subida (Up)' : 'bajada (Down)'}.` : 'Ahora espera una señal.') : o.sigNow ? `Ahora da señal de ${o.sigNow === 'G' ? 'subida (Rise)' : 'bajada (Fall)'}.` : 'Ahora no da señal.';
@@ -143,8 +147,8 @@ function paint() {
       <span class="sq ten" role="img" aria-label="${r.w} ganadas de ${n}">${r.z.map(e => `<i class="${e.win ? 'w1' : ''}"></i>`).join('')}</span>
       <span class="num hit">${r.w} de ${n}</span>
       <span class="num ${m >= 0 ? 'p' : 'n'}">${n ? pc(r.w / n) : '–'}<small class="mute">${n ? money(m) : ''}</small></span></summary>
-      <div class="more"><div><p>${INFO[r.id][1]}. ${sig}</p>${btc() ? `<p class="mute">Gana $${o.up} o pierde $${o.dn} en cada operación: necesita acertar más del ${pc(be)}.</p>` : ''}<a class="btn" href="${file(o)}" download="${file(o)}">Descargar ${r.name}</a></div>
-      <p class="mute">En todo lo leído: ${o.w} de ${o.n}${o.n ? ` (${pc(o.pct)}), ${money(o.profit)} apostando $${(btc() ? 10 : cfg.bet).toLocaleString('es-CO')} fijos, o sea ${money(o.profit / o.n)} por operación` : ''}.</p>${curva(o.res, be)}</div></details>`;
+      <div class="more"><div><p>${INFO[r.id][1]}. ${sig}</p>${btc() ? `<p class="mute">Gana ${usd(o.up)} o pierde ${usd(o.dn)} en cada operación: necesita acertar más del ${pc(be)}.</p>` : ''}<a class="btn" href="${file(o)}" download="${file(o)}">Descargar ${r.name}</a></div>
+      <p class="mute">En todo lo leído: ${o.w} de ${o.n}${o.n ? ` (${pc(o.pct)}), ${money(o.profit)} apostando ${usd(bet())} fijos, o sea ${money(o.profit / o.n)} por operación` : ''}.</p>${curva(o.res, be)}</div></details>`;
   }).join('');
   $('raya').textContent = btc() ? 'raya negra, que cambia según el bot' : `raya del ${pc(a.be)}`;
   $('prob').innerHTML = R.slice().sort((p, q) => RF[p.f.v] - RF[q.f.v] || (q.f.p || 0) - (p.f.p || 0)).map(({ name, o, f, be = o.be }) => f.v === 'pocos'
@@ -229,7 +233,7 @@ addEventListener('resize', () => candles.size > 60 && chart(sorted()));
 // ---- Ayuda e instalación ----
 for (const b of document.querySelectorAll('[data-help]')) b.onclick = () => {
   $('hm').textContent = market(); $('hx').textContent = btc() ? 'Revisa que el bot diga' : 'En el bot, elige el mercado';
-  $('hq').textContent = btc() ? 'la meta y el máximo a perder de la sesión (por ejemplo, 15 y 15)' : (secs() ? `los segundos por operación (${cfg.dur}), ` : '') + 'inversión, meta y stop loss';
+  $('hq').textContent = btc() ? `cuánto apostar en cada operación (${usd(cfg.betb)}), la meta y el máximo a perder de la sesión (por ejemplo, ${usd(cfg.betb * 1.5)} y ${usd(cfg.betb * 1.5)})` : (secs() ? `los segundos por operación (${cfg.dur}), ` : '') + 'inversión, meta y stop loss';
   $('help').showModal();
 };
 $('cl').onclick = () => $('help').close();
