@@ -70,6 +70,7 @@ function connect() {
     s.send(JSON.stringify({ time: 1 }));
     if (secs()) s.send(JSON.stringify({ ticks_history: sym, count: 5000, end: 'latest', style: 'ticks', subscribe: 1 }));
     else s.send(JSON.stringify({ ticks_history: sym, adjust_start_time: 1, count: 5000, end: 'latest', granularity: 60, style: 'candles', subscribe: 1 }));
+    for (const y in ex) pide(y, 'latest');
     quote();
     ping = setInterval(() => s.readyState === 1 && s.send(JSON.stringify({ ping: 1 })), 25000);
   };
@@ -78,13 +79,14 @@ function connect() {
     const more = t0 < first && candles.size < META() && ++pages < 40; first = Math.min(first, t0);
     if (more) avance();
     if (more) s.send(JSON.stringify({ ticks_history: sym, count: Math.min(5000, META() - candles.size + 1), end: String(t0 - 1), ...(secs() ? { style: 'ticks' } : { style: 'candles', granularity: 60 }) }));
-    else listo();
+    else { mio = true; listo(); }
   };
+  let mio = false; // ya terminó el mercado principal
   const avance = () => { if (btc()) $('why').textContent = `Leyendo 4 semanas de velas: ${Math.min(99, Math.round((candles.size + Object.values(ex).reduce((a, x) => a + x.m.size, 0)) / META() / (bc() ? 4 : 1) * 100))}%.`; };
-  // Boom y Crash son cuatro mercados: después del primero se piden los otros tres, uno por uno
+  // Boom y Crash son cuatro mercados: se piden todos a la vez
   const pide = (y, end) => s.send(JSON.stringify({ ticks_history: y, count: 5000, end, granularity: 60, style: 'candles', ...(end === 'latest' ? { subscribe: 1, adjust_start_time: 1 } : {}) }));
   const listo = () => {
-    const y = Object.keys(ex).find(k => !ex[k].ok); if (y) { avance(); return pide(y, 'latest'); }
+    if (!mio || Object.values(ex).some(x => !x.ok)) return avance();
     live = true; tries = 0; status('En vivo', true); paint();
   };
   const vela = o => ({ open: +o.open, close: +o.close, high: +o.high, low: +o.low });
@@ -99,7 +101,7 @@ function connect() {
     let d; try { d = JSON.parse(ev.data); } catch (e) { return; }
     const sy = d.ohlc ? d.ohlc.symbol : d.echo_req && d.echo_req.ticks_history; if (ex[sy]) return otro(sy, d);
     if (d.error && d.msg_type === 'proposal') return; // sin cotización se usa el último pago conocido
-    if (d.error && live === false && candles.size > 100) { listo(); return; } // sin más historia: sigue con la que hay
+    if (d.error && live === false && candles.size > 100) { mio = true; listo(); return; } // sin más historia: sigue con la que hay
     if (d.error) { status('Error de Deriv', false); idle('Deriv no entregó los datos', d.error.message || 'Prueba con otro mercado.'); return; }
     const put = (t, o) => candles.set(+t, { epoch: +t, open: +o.open, close: +o.close, high: +o.high, low: +o.low });
     if (d.msg_type === 'time') offset = d.time - Date.now() / 1000;
